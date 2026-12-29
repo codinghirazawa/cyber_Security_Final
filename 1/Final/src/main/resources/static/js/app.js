@@ -41,16 +41,10 @@ document.querySelector('#register-form').addEventListener('submit', async event 
   const form = new FormData(event.currentTarget); setupUsername = form.get('username');
   try {
     const data = await api('/api/auth/register', { username: setupUsername, password: form.get('password') });
-    if (data.totpEnabled === false) {
-      switchTab('login');
-      document.querySelector('#login-form [name=username]').value = setupUsername;
-      show(data.message);
-    } else {
-      document.querySelector('#secret').textContent = data.secret;
-      document.querySelector('#setup').classList.remove('hidden');
-      document.querySelector('#register-form').classList.add('hidden');
-      show('Account created. Add the secret to your authenticator app, then verify a code to activate it.');
-    }
+    document.querySelector('#secret').textContent = data.secret;
+    document.querySelector('#setup').classList.remove('hidden');
+    document.querySelector('#register-form').classList.add('hidden');
+    show('Account created. Add the secret to your authenticator app, then verify a code to activate it.');
   } catch (error) { show(error.message, 'error'); }
 });
 
@@ -72,14 +66,9 @@ document.querySelector('#activate-form').addEventListener('submit', async event 
 document.querySelector('#login-form').addEventListener('submit', async event => {
   event.preventDefault(); clearNotice(); const form = new FormData(event.currentTarget);
   try {
-    const data = await api('/api/auth/login', { username: form.get('username'), password: form.get('password') });
-    if (data.requiresTotp === false) {
-      show(`Signed in as ${data.username}.`);
-      await showAccount();
-    } else {
-      pendingLogin = true; document.querySelector('#login-form').classList.add('hidden');
-      document.querySelector('#totp-form').classList.remove('hidden'); show('Password accepted. Complete the authenticator check.');
-    }
+    await api('/api/auth/login', { username: form.get('username'), password: form.get('password') });
+    pendingLogin = true; document.querySelector('#login-form').classList.add('hidden');
+    document.querySelector('#totp-form').classList.remove('hidden'); show('Password accepted. Complete the authenticator check.');
   } catch (error) { show(error.message, 'error'); }
 });
 
