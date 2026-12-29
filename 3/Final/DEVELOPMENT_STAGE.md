@@ -1,11 +1,11 @@
-# TOTP + BCrypt password hashing
+# TOTP + BCrypt password hashing + brute-force protection
 
 This archive is one cumulative development stage based on the supplied project.
 
 ## Enabled security features
 - TOTP: enabled
 - BCrypt password hashing: enabled
-- Brute-force guard: not yet implemented
+- Brute-force guard: enabled
 
 ## UI and session behavior
 - Existing HTML, CSS, and JavaScript are preserved from the uploaded project.

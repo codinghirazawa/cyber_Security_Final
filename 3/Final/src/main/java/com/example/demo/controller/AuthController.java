@@ -1,6 +1,7 @@
 package com.example.demo.controller;
 
 import com.example.demo.model.UserAccount;
+import com.example.demo.security.BruteForceGuard;
 import com.example.demo.service.TotpService;
 import com.example.demo.storage.UserStorage;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,13 +29,14 @@ import java.util.Map;
 public class AuthController {
     private static final String AUTH_USER = "AUTHENTICATED_USER";
     private static final String PENDING_USER = "PENDING_TOTP_USER";
-    private final UserStorage users; private final PasswordEncoder encoder; private final TotpService totp; private final SecurityContextRepository securityContextRepository;
-    public AuthController(UserStorage users, PasswordEncoder encoder, TotpService totp, SecurityContextRepository securityContextRepository) { this.users=users; this.encoder=encoder; this.totp=totp; this.securityContextRepository=securityContextRepository; }
+    private final UserStorage users; private final PasswordEncoder encoder; private final TotpService totp; private final BruteForceGuard guard; private final SecurityContextRepository securityContextRepository;
+    public AuthController(UserStorage users, PasswordEncoder encoder, TotpService totp, BruteForceGuard guard, SecurityContextRepository securityContextRepository) { this.users=users; this.encoder=encoder; this.totp=totp; this.guard=guard; this.securityContextRepository=securityContextRepository; }
 
     @GetMapping("/csrf") public Map<String,String> csrf(CsrfToken token) { return Map.of("token", token.getToken(), "headerName", token.getHeaderName()); }
 
     @PostMapping("/auth/register") public ResponseEntity<?> register(@Valid @RequestBody RegisterRequest body) {
         String username = body.username().trim();
+        if (body.password().getBytes(StandardCharsets.UTF_8).length > 72) return ResponseEntity.badRequest().body(Map.of("error", "Password must be at most 72 UTF-8 bytes."));
         if (users.find(username) != null) return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Unable to create account with those details."));
         String secret = totp.newSecret();
         UserAccount account = new UserAccount(username, encoder.encode(body.password()), secret);
@@ -51,9 +53,11 @@ public class AuthController {
     }
 
     @PostMapping("/auth/login") public ResponseEntity<?> login(@Valid @RequestBody LoginRequest body, HttpServletRequest request) {
+        String key = key(request, body.username()); String ipKey = ipKey(request); long wait = Math.max(guard.remainingSeconds(key), guard.remainingSeconds(ipKey));
+        if (wait > 0) return locked(wait);
         UserAccount account = users.find(body.username());
         boolean valid = account != null && account.active() && encoder.matches(body.password(), account.passwordHash());
-        if (!valid) return ResponseEntity.status(401).body(Map.of("error", "Invalid username or password."));
+        if (!valid) { guard.failure(key); guard.failure(ipKey); return ResponseEntity.status(401).body(Map.of("error", "Invalid username or password.")); }
         HttpSession loginSession = request.getSession(true); request.changeSessionId(); loginSession.setAttribute(PENDING_USER, account.username());
         return ResponseEntity.ok(Map.of("requiresTotp", true, "message", "Enter the current code from your authenticator app."));
     }
@@ -61,9 +65,10 @@ public class AuthController {
     @PostMapping("/auth/totp") public ResponseEntity<?> verifyTotp(@Valid @RequestBody TotpOnlyRequest body, HttpServletRequest request, HttpServletResponse response) {
         HttpSession session = request.getSession(false); String username = session == null ? null : (String) session.getAttribute(PENDING_USER);
         if (username == null) return ResponseEntity.status(401).body(Map.of("error", "Login has expired. Start again."));
+        String key = key(request, username); String ipKey = ipKey(request); long wait = Math.max(guard.remainingSeconds(key), guard.remainingSeconds(ipKey)); if (wait > 0) return locked(wait);
         UserAccount account = users.find(username); long step = account == null ? -1 : totp.matchingStep(account.totpSecret(), body.code());
-        if (account == null || step < 0 || !account.acceptTotpStep(step)) return ResponseEntity.status(401).body(Map.of("error", "Invalid authenticator code."));
-        session.removeAttribute(PENDING_USER); session.setAttribute(AUTH_USER, username);
+        if (account == null || step < 0 || !account.acceptTotpStep(step)) { guard.failure(key); guard.failure(ipKey); return ResponseEntity.status(401).body(Map.of("error", "Invalid authenticator code.")); }
+        guard.success(key); guard.success(ipKey); session.removeAttribute(PENDING_USER); session.setAttribute(AUTH_USER, username);
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(new UsernamePasswordAuthenticationToken(username, null, java.util.List.of(new SimpleGrantedAuthority("ROLE_USER"))));
         SecurityContextHolder.setContext(context); securityContextRepository.saveContext(context, request, response);
@@ -81,6 +86,9 @@ public class AuthController {
         return ResponseEntity.ok(Map.of("message","Logged out."));
     }
 
+    private ResponseEntity<Map<String,Object>> locked(long seconds) { return ResponseEntity.status(429).body(Map.of("error","Too many failed attempts. Try again later.","retryAfterSeconds",seconds)); }
+    private String key(HttpServletRequest request, String username) { return "account:" + request.getRemoteAddr() + ":" + username.trim().toLowerCase(java.util.Locale.ROOT); }
+    private String ipKey(HttpServletRequest request) { return "ip:" + request.getRemoteAddr(); }
 
     public record RegisterRequest(@NotBlank @Size(min=3,max=32) @Pattern(regexp="[A-Za-z0-9_.-]+") String username, @NotBlank @Size(min=12,max=128) String password) {}
     public record LoginRequest(@NotBlank String username, @NotBlank String password) {}
